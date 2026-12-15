@@ -1,5 +1,5 @@
 "use strict";
-const LS = "parkir-state-v1";
+const LS = "parkir-state-v2";
 const $ = (s, r = document) => r.querySelector(s);
 const rp = n => "Rp " + Math.round(n).toLocaleString("id-ID");
 const fmtT = t => new Date(t).toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short" });
@@ -24,65 +24,41 @@ async function loadCsv() {
   return lines.filter(Boolean).map(l => {
     const c = l.split(",").map(s => s.trim()), o = {};
     head.forEach((h, i) => o[h] = c[i]);
-    return { id: Number(o.id), image: o.image, mask: o.mask, slots: null };
+    return { id: Number(o.id), image: o.image, mask: o.mask, slots: [], loaded: false, hasData: false };
   });
 }
 
-/* ---------- Deteksi slot dari mask (komponen terhubung) ---------- */
-function loadImg(src) {
-  return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+/* ---------- Data slot (data/slots.json, hasil ekstraksi dari gambar boxes) ---------- */
+// Status slot: 0 = kosong, 1 = terisi (ada mobil di gambar), 2 = lainnya (garis kuning)
+async function loadSlots() {
+  let data = {};
+  try { data = await (await fetch("data/slots.json")).json(); } catch {}
+  areas.forEach(a => {
+    const d = data[a.id];
+    a.hasData = !!(d && d.slots.length);
+    a.slots = d ? d.slots.map((s, i) => ({ n: i + 1, p: s.p, s: s.s })) : [];
+    a.loaded = true;
+  });
 }
-async function detectSlots(area) {
-  if (area.slots) return area.slots;
-  try {
-    const img = await loadImg(area.mask);
-    const sc = Math.min(1, 320 / img.width);
-    const w = Math.max(1, Math.round(img.width * sc)), h = Math.max(1, Math.round(img.height * sc));
-    const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
-    const cx = cv.getContext("2d", { willReadFrequently: true });
-    cx.drawImage(img, 0, 0, w, h);
-    const d = cx.getImageData(0, 0, w, h).data;
-    const on = new Uint8Array(w * h);
-    for (let i = 0; i < w * h; i++) {
-      const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], a = d[i * 4 + 3];
-      on[i] = a > 20 && (r + g + b) / 3 > 40 ? 1 : 0;
-    }
-    const seen = new Uint8Array(w * h), boxes = [];
-    for (let s = 0; s < w * h; s++) {
-      if (!on[s] || seen[s]) continue;
-      let minx = w, miny = h, maxx = 0, maxy = 0, n = 0;
-      const st = [s]; seen[s] = 1;
-      while (st.length) {
-        const p = st.pop(), x = p % w, y = (p / w) | 0; n++;
-        if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y;
-        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-          const nx = x + dx, ny = y + dy;
-          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-          const q = ny * w + nx;
-          if (on[q] && !seen[q]) { seen[q] = 1; st.push(q); }
-        }
-      }
-      if (n >= 12) boxes.push({ x: minx / w, y: miny / h, w: (maxx - minx + 1) / w, h: (maxy - miny + 1) / h });
-    }
-    boxes.sort((a, b) => (Math.round(a.y * 12) - Math.round(b.y * 12)) || a.x - b.x);
-    area.slots = boxes.map((b, i) => ({ n: i + 1, ...b }));
-    area.virtual = false;
-    if (!area.slots.length) throw new Error("mask kosong");
-  } catch {
-    // Mask tidak tersedia: pakai 10 slot virtual tanpa kotak
-    area.slots = Array.from({ length: 10 }, (_, i) => ({ n: i + 1, virtual: true }));
-    area.virtual = true;
+function pointIn(poly, x, y) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
   }
-  return area.slots;
+  return inside;
 }
+const slotClass = (s, byslot) => byslot[s.n] ? "sys" : s.s === 1 ? "used" : s.s === 2 ? "oth" : "";
 
 /* ---------- Helper data ---------- */
 const activeIn = id => state.active.filter(a => a.areaId === id);
-const usedCount = area => activeIn(area.id).length;
-const total = area => (area.slots ? area.slots.length : 0);
+const baseUsed = area => area.slots.filter(s => s.s !== 0).length;      // terisi menurut gambar
+const usedCount = area => baseUsed(area) + activeIn(area.id).length;    // gambar + check-in sistem
+const total = area => area.slots.length;
+const freeCount = area => total(area) - usedCount(area);
 const areaOcc = areaId => {
   const a = areas.find(x => x.id === areaId);
-  return a && a.slots && a.slots.length ? Math.min(100, usedCount(a) / a.slots.length * 100) : 0;
+  return a && total(a) ? Math.min(100, usedCount(a) / total(a) * 100) : 0;
 };
 // Tarif dinamis: tarif/jam hasil fuzzy x jam (dibulatkan ke atas), motor 50%, dibulatkan ke Rp 500
 const fuzzyFee = (type, start, end, areaId) => {
@@ -100,14 +76,13 @@ const dur = ms => { const m = Math.floor(ms / 60000); return `${Math.floor(m / 6
 
 /* ---------- Render ---------- */
 function renderStats() {
-  const loaded = areas.filter(a => a.slots);
-  const cap = loaded.reduce((s, a) => s + a.slots.length, 0);
-  const used = state.active.length;
+  const cap = areas.reduce((s, a) => s + total(a), 0);
+  const used = areas.reduce((s, a) => s + usedCount(a), 0);
   const today = new Date().toDateString();
   const income = state.history.filter(h => new Date(h.end).toDateString() === today).reduce((s, h) => s + h.fee, 0);
   $("#stats").innerHTML = [
     ["Total slot", cap], ["Terisi", used], ["Kosong", Math.max(0, cap - used)],
-    ["Area parkir", areas.length], ["Pendapatan hari ini", rp(income)]
+    ["Check-in lewat sistem", state.active.length], ["Pendapatan hari ini", rp(income)]
   ].map(([k, v]) => `<div class="stat"><small>${k}</small><b>${v}</b></div>`).join("");
 }
 
@@ -115,17 +90,18 @@ function renderGrid() {
   const q = $("#search").value.trim(), f = $("#filter").value;
   const list = areas.filter(a => {
     if (q && !String(a.id).includes(q)) return false;
-    if (f === "free" && a.slots && usedCount(a) >= total(a)) return false;
-    if (f === "full" && !(a.slots && usedCount(a) >= total(a))) return false;
+    if (f === "free" && !(a.hasData && usedCount(a) < total(a))) return false;
+    if (f === "full" && !(a.hasData && usedCount(a) >= total(a))) return false;
     return true;
   });
   $("#grid").innerHTML = list.map(a => {
     const t = total(a), u = usedCount(a), pct = t ? Math.round(u / t * 100) : 0, full = t && u >= t;
+    const badge = !a.hasData ? `<span class="badge full">Tanpa data</span>` : `<span class="badge ${full ? "full" : ""}">${full ? "Penuh" : "Tersedia"}</span>`;
     return `<div class="card" data-id="${a.id}">
-      <div class="thumb" style="background-image:url('${a.image}')">${a.thumbBad ? "Gambar tidak tersedia" : ""}</div>
+      <div class="thumb" style="background-image:url('${a.image}')">${a.loaded && !a.hasData ? "Data slot belum tersedia" : ""}</div>
       <div class="body">
-        <div class="row"><b>Area ${a.id}</b><span class="badge ${full ? "full" : ""}">${full ? "Penuh" : "Tersedia"}</span></div>
-        <small>${a.slots ? `${u}/${t} terisi` : "Memuat…"}</small>
+        <div class="row"><b>Area ${a.id}</b>${badge}</div>
+        <small>${!a.loaded ? "Memuat…" : a.hasData ? `${freeCount(a)} kosong dari ${t} slot` : "Gambar atau mask belum ada"}</small>
         <div class="bar"><i class="${pct > 85 ? "hi" : ""}" style="width:${pct}%"></i></div>
       </div></div>`;
   }).join("") || `<div class="empty">Tidak ada area yang cocok.</div>`;
@@ -165,12 +141,11 @@ function refreshAll() { renderStats(); renderGrid(); renderActive(); renderHisto
 /* ---------- Dialog area ---------- */
 async function openArea(id) {
   current = areas.find(a => a.id === id); selSlot = null;
-  await detectSlots(current);
   $("#dlgTitle").textContent = `Area ${current.id}`;
   const img = $("#areaImg");
-  $("#imgHint").textContent = "";
+  $("#imgHint").textContent = current.hasData ? "Status slot mengikuti gambar: slot yang sudah ada mobilnya tidak bisa dipakai check-in." : "Data slot untuk area ini belum tersedia (gambar atau mask belum ada di repo).";
   img.onload = () => drawOverlay();
-  img.onerror = () => { img.removeAttribute("src"); $("#imgHint").textContent = "Gambar area tidak ditemukan. Pastikan folder images/ dan boxes/ ada di repo."; drawOverlay(); };
+  img.onerror = () => { img.removeAttribute("src"); $("#imgHint").textContent = "Gambar area tidak ditemukan. Pastikan file di folder images/ ada di repo."; drawOverlay(); };
   img.src = current.image;
   $("#areaDialog").showModal();
   renderDialog();
@@ -180,15 +155,18 @@ function renderDialog() {
   const a = current, act = activeIn(a.id);
   const byslot = Object.fromEntries(act.map(r => [r.slot, r]));
   $("#slotList").innerHTML = a.slots.map(s =>
-    `<button type="button" class="slot ${byslot[s.n] ? "used" : ""} ${selSlot === s.n ? "sel" : ""}" data-slot="${s.n}">${s.n}</button>`).join("");
+    `<button type="button" class="slot ${slotClass(s, byslot)} ${selSlot === s.n ? "sel" : ""}" data-slot="${s.n}">${s.n}</button>`).join("");
   const info = $("#slotInfo"), form = $("#checkinForm");
-  if (selSlot == null) { info.textContent = "Klik slot pada gambar atau daftar di bawah."; form.classList.add("hidden"); }
+  if (selSlot == null) { info.innerHTML = `<b>${freeCount(a)} slot kosong</b> dari ${total(a)} slot.<br>Klik slot hijau pada gambar atau daftar di bawah untuk check-in.`; form.classList.add("hidden"); }
   else if (byslot[selSlot]) {
     const r = byslot[selSlot]; form.classList.add("hidden");
     info.innerHTML = `<b>Slot ${selSlot}</b> — terisi<br>Plat: <b>${r.plate}</b> (${r.type})<br>Masuk: ${fmtT(r.start)}<br>Durasi: ${dur(Date.now() - r.start)}<br>
       <div class="fee">${rp(feeFor(r.type, r.start, Date.now(), r.areaId))}</div><button class="btn primary" data-out="${r.id}">Check-out &amp; bayar</button>`;
   } else {
-    info.innerHTML = `<b>Slot ${selSlot}</b> — kosong. Isi data kendaraan untuk check-in.`; form.classList.remove("hidden");
+    const sl = a.slots.find(s => s.n === selSlot);
+    if (sl && sl.s === 1) { form.classList.add("hidden"); info.innerHTML = `<b>Slot ${selSlot}</b> — terisi<br>Pada gambar sudah ada kendaraan di slot ini, jadi tidak bisa untuk check-in.`; }
+    else if (sl && sl.s === 2) { form.classList.add("hidden"); info.innerHTML = `<b>Slot ${selSlot}</b> — status lainnya<br>Slot ini bergaris kuning pada gambar (kategori ketiga di dataset), jadi tidak dipakai untuk check-in.`; }
+    else { info.innerHTML = `<b>Slot ${selSlot}</b> — kosong. Isi data kendaraan untuk check-in.`; form.classList.remove("hidden"); }
   }
   drawOverlay();
 }
@@ -200,14 +178,18 @@ function drawOverlay() {
   cv.width = w; cv.height = h;
   const cx = cv.getContext("2d"); cx.clearRect(0, 0, w, h);
   if (!$("#showMask").checked) return;
-  const used = new Set(activeIn(current.id).map(r => r.slot));
+  const sys = new Set(activeIn(current.id).map(r => r.slot));
   current.slots.forEach(s => {
-    if (s.virtual) return;
-    const x = s.x * w, y = s.y * h, bw = s.w * w, bh = s.h * h;
-    const col = selSlot === s.n ? "#f0a500" : used.has(s.n) ? "#d9363e" : "#1a9d55";
-    cx.fillStyle = col + "40"; cx.strokeStyle = col; cx.lineWidth = selSlot === s.n ? 3 : 2;
-    cx.fillRect(x, y, bw, bh); cx.strokeRect(x, y, bw, bh);
-    cx.fillStyle = col; cx.font = "bold 12px system-ui"; cx.fillText(s.n, x + 3, y + 13);
+    const col = selSlot === s.n ? "#f0a500" : sys.has(s.n) ? "#8a4fd6" : s.s === 1 ? "#d9363e" : s.s === 2 ? "#e0a800" : "#1a9d55";
+    cx.beginPath();
+    s.p.forEach(([px, py], i) => i ? cx.lineTo(px * w, py * h) : cx.moveTo(px * w, py * h));
+    cx.closePath();
+    cx.fillStyle = col + (selSlot === s.n ? "70" : "38"); cx.strokeStyle = col; cx.lineWidth = selSlot === s.n ? 3 : 2;
+    cx.fill(); cx.stroke();
+    const mx = s.p.reduce((t, q) => t + q[0], 0) / s.p.length * w, my = s.p.reduce((t, q) => t + q[1], 0) / s.p.length * h;
+    cx.font = "bold 12px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle";
+    cx.lineWidth = 3; cx.strokeStyle = "rgba(0,0,0,.75)"; cx.strokeText(s.n, mx, my);
+    cx.fillStyle = "#fff"; cx.fillText(s.n, mx, my);
   });
 }
 
@@ -237,7 +219,7 @@ document.addEventListener("click", e => {
 
 $("#overlay").addEventListener("click", e => {
   const r = e.target.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
-  const hit = current.slots.find(s => !s.virtual && x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h);
+  const hit = current.slots.find(s => pointIn(s.p, x, y));
   if (hit) { selSlot = hit.n; renderDialog(); }
 });
 $("#showMask").addEventListener("change", drawOverlay);
@@ -251,6 +233,8 @@ $("#checkinForm").addEventListener("submit", e => {
   e.preventDefault();
   const fd = new FormData(e.target), plate = fd.get("plate").toUpperCase().replace(/\s+/g, " ").trim();
   if (state.active.some(r => r.plate === plate)) return alert("Kendaraan dengan plat ini masih tercatat parkir.");
+  const sl = current.slots.find(s => s.n === selSlot);
+  if (!sl || sl.s !== 0) return alert("Slot ini sudah terisi atau tidak bisa dipakai.");
   if (state.active.some(r => r.areaId === current.id && r.slot === selSlot)) return alert("Slot sudah terisi.");
   state.active.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), areaId: current.id, slot: selSlot, plate, type: fd.get("type"), start: Date.now() });
   save(); e.target.reset(); refreshAll();
@@ -336,8 +320,8 @@ function renderFuzzy() {
 $("#fzOcc").addEventListener("input", renderFuzzy);
 $("#fzDur").addEventListener("input", renderFuzzy);
 $("#fzSync").addEventListener("click", () => {
-  const cap = areas.reduce((s, a) => s + (a.slots ? a.slots.length : 0), 0);
-  $("#fzOcc").value = cap ? Math.round(state.active.length / cap * 100) : 0; renderFuzzy();
+  const cap = areas.reduce((s, a) => s + total(a), 0), used = areas.reduce((s, a) => s + usedCount(a), 0);
+  $("#fzOcc").value = cap ? Math.round(used / cap * 100) : 0; renderFuzzy();
 });
 
 /* ---------- Start ---------- */
@@ -347,6 +331,6 @@ $("#fzSync").addEventListener("click", () => {
     $("#grid").innerHTML = `<div class="empty">Gagal memuat data/parking.csv. Buka lewat server (GitHub Pages), bukan file:// langsung.</div>`; return;
   }
   renderGrid(); renderStats();
-  for (const a of areas) { await detectSlots(a); refreshAll(); }
+  await loadSlots(); refreshAll();
   setInterval(() => { renderActive(); }, 60000);
 })();

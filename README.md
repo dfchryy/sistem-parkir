@@ -4,7 +4,8 @@ Web statis (HTML/CSS/JS) untuk mengelola parkir berdasarkan `data/parking.csv`.
 
 ## Fitur
 - 33 area parkir dari CSV (kolom `id`, `image`, `mask`)
-- Slot dideteksi otomatis dari gambar mask (`boxes/*.png`), tiap kotak = 1 slot
+- Slot dan statusnya mengikuti gambar `boxes/*.png`: garis biru = kosong, oranye = terisi mobil, kuning = lainnya. Hasil ekstraksi disimpan di `data/slots.json` (dibuat dengan `tools/extract_slots.py`)
+- Slot yang sudah terisi mobil di gambar tidak bisa dipakai check-in, hanya slot kosong
 - Check-in (plat, jenis kendaraan) dan check-out dengan hitung biaya otomatis
 - Dashboard: total slot, terisi, kosong, pendapatan hari ini
 - Riwayat transaksi + unduh CSV, tarif bisa diubah
