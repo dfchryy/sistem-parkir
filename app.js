@@ -1,0 +1,270 @@
+"use strict";
+const LS = "parkir-state-v1";
+const $ = (s, r = document) => r.querySelector(s);
+const rp = n => "Rp " + Math.round(n).toLocaleString("id-ID");
+const fmtT = t => new Date(t).toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short" });
+
+const defaultState = () => ({
+  tariff: { mobil: { first: 5000, next: 3000 }, motor: { first: 2000, next: 1000 } },
+  active: [], history: []
+});
+let state;
+try { state = Object.assign(defaultState(), JSON.parse(localStorage.getItem(LS) || "{}")); } catch { state = defaultState(); }
+const save = () => { try { localStorage.setItem(LS, JSON.stringify(state)); } catch {} };
+
+let areas = [];
+let current = null;   // area yang sedang dibuka
+let selSlot = null;   // nomor slot terpilih
+
+/* ---------- CSV ---------- */
+async function loadCsv() {
+  const txt = await (await fetch("data/parking.csv")).text();
+  const lines = txt.trim().split(/\r?\n/);
+  const head = lines.shift().split(",").map(s => s.trim());
+  return lines.filter(Boolean).map(l => {
+    const c = l.split(",").map(s => s.trim()), o = {};
+    head.forEach((h, i) => o[h] = c[i]);
+    return { id: Number(o.id), image: o.image, mask: o.mask, slots: null };
+  });
+}
+
+/* ---------- Deteksi slot dari mask (komponen terhubung) ---------- */
+function loadImg(src) {
+  return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+}
+async function detectSlots(area) {
+  if (area.slots) return area.slots;
+  try {
+    const img = await loadImg(area.mask);
+    const sc = Math.min(1, 320 / img.width);
+    const w = Math.max(1, Math.round(img.width * sc)), h = Math.max(1, Math.round(img.height * sc));
+    const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+    const cx = cv.getContext("2d", { willReadFrequently: true });
+    cx.drawImage(img, 0, 0, w, h);
+    const d = cx.getImageData(0, 0, w, h).data;
+    const on = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) {
+      const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], a = d[i * 4 + 3];
+      on[i] = a > 20 && (r + g + b) / 3 > 40 ? 1 : 0;
+    }
+    const seen = new Uint8Array(w * h), boxes = [];
+    for (let s = 0; s < w * h; s++) {
+      if (!on[s] || seen[s]) continue;
+      let minx = w, miny = h, maxx = 0, maxy = 0, n = 0;
+      const st = [s]; seen[s] = 1;
+      while (st.length) {
+        const p = st.pop(), x = p % w, y = (p / w) | 0; n++;
+        if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const q = ny * w + nx;
+          if (on[q] && !seen[q]) { seen[q] = 1; st.push(q); }
+        }
+      }
+      if (n >= 12) boxes.push({ x: minx / w, y: miny / h, w: (maxx - minx + 1) / w, h: (maxy - miny + 1) / h });
+    }
+    boxes.sort((a, b) => (Math.round(a.y * 12) - Math.round(b.y * 12)) || a.x - b.x);
+    area.slots = boxes.map((b, i) => ({ n: i + 1, ...b }));
+    area.virtual = false;
+    if (!area.slots.length) throw new Error("mask kosong");
+  } catch {
+    // Mask tidak tersedia: pakai 10 slot virtual tanpa kotak
+    area.slots = Array.from({ length: 10 }, (_, i) => ({ n: i + 1, virtual: true }));
+    area.virtual = true;
+  }
+  return area.slots;
+}
+
+/* ---------- Helper data ---------- */
+const activeIn = id => state.active.filter(a => a.areaId === id);
+const usedCount = area => activeIn(area.id).length;
+const total = area => (area.slots ? area.slots.length : 0);
+const feeFor = (type, start, end = Date.now()) => {
+  const t = state.tariff[type] || state.tariff.mobil;
+  const hours = Math.max(1, Math.ceil((end - start) / 3600000));
+  return t.first + (hours - 1) * t.next;
+};
+const dur = ms => { const m = Math.floor(ms / 60000); return `${Math.floor(m / 60)}j ${m % 60}m`; };
+
+/* ---------- Render ---------- */
+function renderStats() {
+  const loaded = areas.filter(a => a.slots);
+  const cap = loaded.reduce((s, a) => s + a.slots.length, 0);
+  const used = state.active.length;
+  const today = new Date().toDateString();
+  const income = state.history.filter(h => new Date(h.end).toDateString() === today).reduce((s, h) => s + h.fee, 0);
+  $("#stats").innerHTML = [
+    ["Total slot", cap], ["Terisi", used], ["Kosong", Math.max(0, cap - used)],
+    ["Area parkir", areas.length], ["Pendapatan hari ini", rp(income)]
+  ].map(([k, v]) => `<div class="stat"><small>${k}</small><b>${v}</b></div>`).join("");
+}
+
+function renderGrid() {
+  const q = $("#search").value.trim(), f = $("#filter").value;
+  const list = areas.filter(a => {
+    if (q && !String(a.id).includes(q)) return false;
+    if (f === "free" && a.slots && usedCount(a) >= total(a)) return false;
+    if (f === "full" && !(a.slots && usedCount(a) >= total(a))) return false;
+    return true;
+  });
+  $("#grid").innerHTML = list.map(a => {
+    const t = total(a), u = usedCount(a), pct = t ? Math.round(u / t * 100) : 0, full = t && u >= t;
+    return `<div class="card" data-id="${a.id}">
+      <div class="thumb" style="background-image:url('${a.image}')">${a.thumbBad ? "Gambar tidak tersedia" : ""}</div>
+      <div class="body">
+        <div class="row"><b>Area ${a.id}</b><span class="badge ${full ? "full" : ""}">${full ? "Penuh" : "Tersedia"}</span></div>
+        <small>${a.slots ? `${u}/${t} terisi` : "Memuat…"}</small>
+        <div class="bar"><i class="${pct > 85 ? "hi" : ""}" style="width:${pct}%"></i></div>
+      </div></div>`;
+  }).join("") || `<div class="empty">Tidak ada area yang cocok.</div>`;
+}
+
+function renderActive() {
+  const rows = state.active.slice().sort((a, b) => b.start - a.start);
+  $("#activeTable").innerHTML = rows.length ? `<table><thead><tr><th>Plat</th><th>Jenis</th><th>Area</th><th>Slot</th><th>Masuk</th><th>Durasi</th><th>Biaya saat ini</th><th></th></tr></thead><tbody>` +
+    rows.map(r => `<tr><td><b>${r.plate}</b></td><td>${r.type}</td><td>${r.areaId}</td><td>${r.slot}</td><td>${fmtT(r.start)}</td><td>${dur(Date.now() - r.start)}</td><td>${rp(feeFor(r.type, r.start))}</td><td><button class="btn" data-out="${r.id}">Check-out</button></td></tr>`).join("") +
+    `</tbody></table>` : `<div class="empty">Belum ada kendaraan yang parkir.</div>`;
+}
+
+function renderHistory() {
+  const rows = state.history.slice().sort((a, b) => b.end - a.end);
+  $("#historyTable").innerHTML = rows.length ? `<table><thead><tr><th>Plat</th><th>Jenis</th><th>Area/Slot</th><th>Masuk</th><th>Keluar</th><th>Durasi</th><th>Biaya</th></tr></thead><tbody>` +
+    rows.map(r => `<tr><td><b>${r.plate}</b></td><td>${r.type}</td><td>${r.areaId}/${r.slot}</td><td>${fmtT(r.start)}</td><td>${fmtT(r.end)}</td><td>${dur(r.end - r.start)}</td><td>${rp(r.fee)}</td></tr>`).join("") +
+    `</tbody></table>` : `<div class="empty">Belum ada riwayat.</div>`;
+}
+
+function renderTariff() {
+  const f = $("#tariffForm");
+  f.innerHTML = ["mobil", "motor"].map(t => `
+    <fieldset style="border:1px solid var(--line);border-radius:10px">
+      <legend style="text-transform:capitalize">${t}</legend>
+      <label>Jam pertama (Rp)<input type="number" min="0" name="${t}-first" value="${state.tariff[t].first}"></label>
+      <label>Tiap jam berikutnya (Rp)<input type="number" min="0" name="${t}-next" value="${state.tariff[t].next}"></label>
+    </fieldset>`).join("") + `<button class="btn primary">Simpan tarif</button>`;
+}
+
+function refreshAll() { renderStats(); renderGrid(); renderActive(); renderHistory(); if (current) renderDialog(); }
+
+/* ---------- Dialog area ---------- */
+async function openArea(id) {
+  current = areas.find(a => a.id === id); selSlot = null;
+  await detectSlots(current);
+  $("#dlgTitle").textContent = `Area ${current.id}`;
+  const img = $("#areaImg");
+  $("#imgHint").textContent = "";
+  img.onload = () => drawOverlay();
+  img.onerror = () => { img.removeAttribute("src"); $("#imgHint").textContent = "Gambar area tidak ditemukan. Pastikan folder images/ dan boxes/ ada di repo."; drawOverlay(); };
+  img.src = current.image;
+  $("#areaDialog").showModal();
+  renderDialog();
+}
+
+function renderDialog() {
+  const a = current, act = activeIn(a.id);
+  const byslot = Object.fromEntries(act.map(r => [r.slot, r]));
+  $("#slotList").innerHTML = a.slots.map(s =>
+    `<button type="button" class="slot ${byslot[s.n] ? "used" : ""} ${selSlot === s.n ? "sel" : ""}" data-slot="${s.n}">${s.n}</button>`).join("");
+  const info = $("#slotInfo"), form = $("#checkinForm");
+  if (selSlot == null) { info.textContent = "Klik slot pada gambar atau daftar di bawah."; form.classList.add("hidden"); }
+  else if (byslot[selSlot]) {
+    const r = byslot[selSlot]; form.classList.add("hidden");
+    info.innerHTML = `<b>Slot ${selSlot}</b> — terisi<br>Plat: <b>${r.plate}</b> (${r.type})<br>Masuk: ${fmtT(r.start)}<br>Durasi: ${dur(Date.now() - r.start)}<br>
+      <div class="fee">${rp(feeFor(r.type, r.start))}</div><button class="btn primary" data-out="${r.id}">Check-out &amp; bayar</button>`;
+  } else {
+    info.innerHTML = `<b>Slot ${selSlot}</b> — kosong. Isi data kendaraan untuk check-in.`; form.classList.remove("hidden");
+  }
+  drawOverlay();
+}
+
+function drawOverlay() {
+  const cv = $("#overlay"), st = $("#stage");
+  if (!current) return;
+  const w = st.clientWidth, h = st.clientHeight;
+  cv.width = w; cv.height = h;
+  const cx = cv.getContext("2d"); cx.clearRect(0, 0, w, h);
+  if (!$("#showMask").checked) return;
+  const used = new Set(activeIn(current.id).map(r => r.slot));
+  current.slots.forEach(s => {
+    if (s.virtual) return;
+    const x = s.x * w, y = s.y * h, bw = s.w * w, bh = s.h * h;
+    const col = selSlot === s.n ? "#f0a500" : used.has(s.n) ? "#d9363e" : "#1a9d55";
+    cx.fillStyle = col + "40"; cx.strokeStyle = col; cx.lineWidth = selSlot === s.n ? 3 : 2;
+    cx.fillRect(x, y, bw, bh); cx.strokeRect(x, y, bw, bh);
+    cx.fillStyle = col; cx.font = "bold 12px system-ui"; cx.fillText(s.n, x + 3, y + 13);
+  });
+}
+
+function checkout(id) {
+  const i = state.active.findIndex(r => r.id === id);
+  if (i < 0) return;
+  const r = state.active[i], end = Date.now(), fee = feeFor(r.type, r.start, end);
+  if (!confirm(`Check-out ${r.plate}\nDurasi ${dur(end - r.start)}\nBiaya ${rp(fee)}\n\nLanjutkan?`)) return;
+  state.active.splice(i, 1);
+  state.history.push({ ...r, end, fee });
+  save(); selSlot = null; refreshAll();
+}
+
+/* ---------- Event ---------- */
+document.addEventListener("click", e => {
+  const tab = e.target.closest(".tab");
+  if (tab) {
+    document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t === tab));
+    document.querySelectorAll(".panel").forEach(p => p.classList.add("hidden"));
+    $("#tab-" + tab.dataset.tab).classList.remove("hidden");
+    refreshAll(); return;
+  }
+  const card = e.target.closest(".card"); if (card) return openArea(Number(card.dataset.id));
+  const out = e.target.closest("[data-out]"); if (out) return checkout(out.dataset.out);
+  const sl = e.target.closest("[data-slot]"); if (sl) { selSlot = Number(sl.dataset.slot); renderDialog(); }
+});
+
+$("#overlay").addEventListener("click", e => {
+  const r = e.target.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+  const hit = current.slots.find(s => !s.virtual && x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h);
+  if (hit) { selSlot = hit.n; renderDialog(); }
+});
+$("#showMask").addEventListener("change", drawOverlay);
+$("#dlgClose").addEventListener("click", () => { $("#areaDialog").close(); });
+$("#areaDialog").addEventListener("close", () => { current = null; selSlot = null; });
+window.addEventListener("resize", () => current && drawOverlay());
+$("#search").addEventListener("input", renderGrid);
+$("#filter").addEventListener("change", renderGrid);
+
+$("#checkinForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const fd = new FormData(e.target), plate = fd.get("plate").toUpperCase().replace(/\s+/g, " ").trim();
+  if (state.active.some(r => r.plate === plate)) return alert("Kendaraan dengan plat ini masih tercatat parkir.");
+  if (state.active.some(r => r.areaId === current.id && r.slot === selSlot)) return alert("Slot sudah terisi.");
+  state.active.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), areaId: current.id, slot: selSlot, plate, type: fd.get("type"), start: Date.now() });
+  save(); e.target.reset(); refreshAll();
+});
+
+$("#tariffForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  ["mobil", "motor"].forEach(t => state.tariff[t] = { first: Number(fd.get(t + "-first")) || 0, next: Number(fd.get(t + "-next")) || 0 });
+  save(); alert("Tarif disimpan.");
+});
+
+$("#exportCsv").addEventListener("click", () => {
+  const rows = [["plat", "jenis", "area", "slot", "masuk", "keluar", "biaya"]]
+    .concat(state.history.map(r => [r.plate, r.type, r.areaId, r.slot, new Date(r.start).toISOString(), new Date(r.end).toISOString(), r.fee]));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([rows.map(r => r.join(",")).join("\n")], { type: "text/csv" }));
+  a.download = "riwayat-parkir.csv"; a.click();
+});
+$("#resetAll").addEventListener("click", () => {
+  if (confirm("Hapus semua data kendaraan dan riwayat?")) { state.active = []; state.history = []; save(); refreshAll(); }
+});
+
+/* ---------- Start ---------- */
+(async function init() {
+  renderTariff();
+  try { areas = await loadCsv(); } catch (err) {
+    $("#grid").innerHTML = `<div class="empty">Gagal memuat data/parking.csv. Buka lewat server (GitHub Pages), bukan file:// langsung.</div>`; return;
+  }
+  renderGrid(); renderStats();
+  for (const a of areas) { await detectSlots(a); refreshAll(); }
+  setInterval(() => { renderActive(); }, 60000);
+})();

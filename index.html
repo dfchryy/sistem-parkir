@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sistem Parkir</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">🅿️ <b>Sistem Parkir</b></div>
+  <nav>
+    <button class="tab active" data-tab="areas">Area Parkir</button>
+    <button class="tab" data-tab="active">Kendaraan Parkir</button>
+    <button class="tab" data-tab="history">Riwayat</button>
+    <button class="tab" data-tab="tariff">Tarif</button>
+  </nav>
+</header>
+
+<main>
+  <section class="stats" id="stats"></section>
+
+  <section id="tab-areas" class="panel">
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="Cari area (nomor)…">
+      <select id="filter">
+        <option value="all">Semua area</option>
+        <option value="free">Masih ada slot kosong</option>
+        <option value="full">Penuh</option>
+      </select>
+    </div>
+    <div id="grid" class="grid"></div>
+  </section>
+
+  <section id="tab-active" class="panel hidden">
+    <h2>Kendaraan sedang parkir</h2>
+    <div id="activeTable"></div>
+  </section>
+
+  <section id="tab-history" class="panel hidden">
+    <div class="toolbar">
+      <h2>Riwayat transaksi</h2>
+      <button id="exportCsv" class="btn">Unduh CSV</button>
+      <button id="resetAll" class="btn danger">Hapus semua data</button>
+    </div>
+    <div id="historyTable"></div>
+  </section>
+
+  <section id="tab-tariff" class="panel hidden">
+    <h2>Pengaturan tarif</h2>
+    <form id="tariffForm" class="form"></form>
+  </section>
+</main>
+
+<dialog id="areaDialog">
+  <div class="dlg-head">
+    <h3 id="dlgTitle"></h3>
+    <button class="btn" id="dlgClose">Tutup</button>
+  </div>
+  <div class="dlg-body">
+    <div class="viewer">
+      <div class="stage" id="stage">
+        <img id="areaImg" alt="Area parkir">
+        <canvas id="overlay"></canvas>
+      </div>
+      <label class="chk"><input type="checkbox" id="showMask" checked> Tampilkan kotak slot</label>
+      <p class="hint" id="imgHint"></p>
+    </div>
+    <div class="side">
+      <div class="legend"><span class="dot free"></span>Kosong <span class="dot used"></span>Terisi <span class="dot sel"></span>Dipilih</div>
+      <div id="slotInfo" class="slotinfo">Klik slot pada gambar atau daftar di bawah.</div>
+      <form id="checkinForm" class="form hidden">
+        <label>Plat nomor
+          <input name="plate" required maxlength="12" placeholder="D 1234 AB" style="text-transform:uppercase">
+        </label>
+        <label>Jenis kendaraan
+          <select name="type"><option value="mobil">Mobil</option><option value="motor">Motor</option></select>
+        </label>
+        <button class="btn primary">Check-in</button>
+      </form>
+      <div id="slotList" class="slotlist"></div>
+    </div>
+  </div>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>
