@@ -39,6 +39,7 @@ async function loadSlots() {
     a.slots = d ? d.slots.map((s, i) => ({ n: i + 1, p: s.p, s: s.s })) : [];
     a.loaded = true;
   });
+  areas = areas.filter(a => a.hasData);   // area tanpa data slot tidak ditampilkan
 }
 function pointIn(poly, x, y) {
   let inside = false;
