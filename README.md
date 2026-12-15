@@ -8,6 +8,7 @@ Web statis (HTML/CSS/JS) untuk mengelola parkir berdasarkan `data/parking.csv`.
 - Check-in (plat, jenis kendaraan) dan check-out dengan hitung biaya otomatis
 - Dashboard: total slot, terisi, kosong, pendapatan hari ini
 - Riwayat transaksi + unduh CSV, tarif bisa diubah
+- Tarif dinamis dengan Fuzzy Mamdani (`fuzzy.js`): input okupansi area dan durasi parkir, output tarif per jam. Tab "Fuzzy Mamdani" menampilkan tiap tahap (fuzzifikasi, inferensi, agregasi, defuzzifikasi centroid)
 - Data tersimpan di browser (localStorage)
 
 ## Struktur folder

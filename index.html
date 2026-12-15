@@ -13,6 +13,7 @@
     <button class="tab active" data-tab="areas">Area Parkir</button>
     <button class="tab" data-tab="active">Kendaraan Parkir</button>
     <button class="tab" data-tab="history">Riwayat</button>
+    <button class="tab" data-tab="fuzzy">Fuzzy Mamdani</button>
     <button class="tab" data-tab="tariff">Tarif</button>
   </nav>
 </header>
@@ -44,6 +45,19 @@
       <button id="resetAll" class="btn danger">Hapus semua data</button>
     </div>
     <div id="historyTable"></div>
+  </section>
+
+  <section id="tab-fuzzy" class="panel hidden">
+    <h2>Tarif dinamis dengan Fuzzy Mamdani</h2>
+    <p class="hint">Atur okupansi area dan durasi parkir, lalu lihat tiap tahap perhitungan: fuzzifikasi, inferensi (rule), agregasi, dan defuzzifikasi (centroid). Hasilnya dipakai sebagai tarif per jam bila mode tarif diubah ke Fuzzy di tab Tarif.</p>
+    <div class="fzctl">
+      <label>Okupansi area: <b id="fzOccV"></b>
+        <input type="range" id="fzOcc" min="0" max="100" step="1" value="60"></label>
+      <label>Durasi parkir: <b id="fzDurV"></b>
+        <input type="range" id="fzDur" min="0" max="5" step="0.1" value="1.5"></label>
+      <button class="btn" id="fzSync" type="button">Pakai okupansi saat ini</button>
+    </div>
+    <div id="fzOut"></div>
   </section>
 
   <section id="tab-tariff" class="panel hidden">
@@ -83,6 +97,7 @@
   </div>
 </dialog>
 
+<script src="fuzzy.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
